@@ -12,7 +12,7 @@ const assets = [
   "icon.png",
 ];
 const prefix = "shiti:" + self.registration.scope,
-  version = prefix + "free-v2-iphone-flat";
+  version = prefix + "free-v3-prompt";
 self.oninstall = (e) =>
   e.waitUntil(
     caches
