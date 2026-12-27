@@ -12,7 +12,7 @@ const assets = [
   "icon.png",
 ];
 const prefix = "shiti:" + self.registration.scope,
-  version = prefix + "free-v3-prompt";
+  version = prefix + "free-v4-photo";
 self.oninstall = (e) =>
   e.waitUntil(
     caches

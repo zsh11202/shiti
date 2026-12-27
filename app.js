@@ -358,41 +358,97 @@ function add() {
       "<br><br>" +
       btn("album", "从相册选择", "image", "secondary") +
       "</div>" +
+      (photo ? btn("preview", "继续上次的照片", "image", "secondary") : "") +
       btn("importAI", "导入豆包回复", "sparkles", "secondary") +
       btn("manual", "手动录题", "pencil", "link"),
   );
 }
-function choose(cam) {
-  const f = document.createElement("input");
-  f.type = "file";
-  f.accept = "image/*";
-  if (cam) f.capture = "environment";
-  f.onchange = async () => {
-    if (!f.files.length) return;
-    const url = URL.createObjectURL(f.files[0]);
+const photoDraftKey = "shitiPhotoDraft:" + location.pathname.replace(/index\.html$/, "");
+function setPhoto(value) {
+  photo = value;
+  try {
+    if (value) prefs.setItem(photoDraftKey, value);
+    else prefs.removeItem(photoDraftKey);
+  } catch {}
+}
+function imageFromURL(url) {
+  return new Promise((resolve, reject) => {
+    const im = new Image();
+    im.onload = () => im.naturalWidth && im.naturalHeight ? resolve(im) : reject(Error());
+    im.onerror = () => reject(Error());
+    im.src = url;
+  });
+}
+function readPhotoData(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = reader.onabort = () => reject(Error());
+    reader.readAsDataURL(file);
+  });
+}
+async function compressPhoto(file) {
+  let url = "";
+  try {
+    let im;
     try {
-      const im = new Image();
-      im.src = url;
-      await im.decode();
-      const c = document.createElement("canvas"),
-        k = Math.min(1, 2000 / Math.max(im.width, im.height));
-      c.width = im.width * k;
-      c.height = im.height * k;
-      const ctx = c.getContext("2d");
-      ctx.fillStyle = "white";
+      url = URL.createObjectURL(file);
+      im = await imageFromURL(url);
+    } catch {
+      im = await imageFromURL(await readPhotoData(file));
+    }
+    const c = document.createElement("canvas");
+    const ctx = c.getContext("2d", { alpha: false });
+    if (!ctx) throw Error();
+    for (const [edge, quality] of [[2000, 0.86], [1600, 0.78], [1200, 0.72]]) {
+      const scale = Math.min(1, edge / Math.max(im.naturalWidth, im.naturalHeight));
+      c.width = Math.max(1, Math.round(im.naturalWidth * scale));
+      c.height = Math.max(1, Math.round(im.naturalHeight * scale));
+      ctx.fillStyle = "#fff";
       ctx.fillRect(0, 0, c.width, c.height);
       ctx.drawImage(im, 0, 0, c.width, c.height);
-      photo = c.toDataURL("image/jpeg", 0.86);
-      if (!photo.startsWith("data:image/jpeg") || photo.length > 4500000)
-        throw Error();
+      const jpeg = c.toDataURL("image/jpeg", quality);
+      if (jpeg.startsWith("data:image/jpeg;base64,") && jpeg.length <= 1800000) return jpeg;
+    }
+    throw Error();
+  } finally {
+    if (url) URL.revokeObjectURL(url);
+  }
+}
+const photoPickers = new Map();
+let photoRequest = 0;
+function choose(cam) {
+  if (!photoPickers.has(cam)) {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = "image/*";
+    if (cam) input.setAttribute("capture", "environment");
+    input.tabIndex = -1;
+    input.setAttribute("aria-hidden", "true");
+    input.style.cssText = "position:fixed;left:-10000px;width:1px;height:1px;opacity:0";
+    document.body.append(input);
+    photoPickers.set(cam, input);
+  }
+  const input = photoPickers.get(cam);
+  const request = ++photoRequest;
+  input.value = "";
+  input.onchange = async () => {
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file) return;
+    const from = page;
+    toast("正在处理照片…");
+    try {
+      const result = await compressPhoto(file);
+      if (request !== photoRequest || page !== from) return;
+      setPhoto(result);
       preview();
     } catch {
-      toast("照片无法处理，请裁剪或改用截图");
-    } finally {
-      URL.revokeObjectURL(url);
+      if (request === photoRequest && page === from)
+        toast("无法读取这张图。请试试 JPG、PNG 或相册截图。");
     }
   };
-  f.click();
+  input.click();
 }
 const instruction = String.raw`请识别我发的照片中一道完整的题，去掉手写答案和批改，保留选项、图表条件与单位。若有不清楚之处请指出，不要猜测。请独立验算并分步讲解。请把完整回复放在一个纯文本代码块内（代码块语言标为 text），代码块外不要写任何内容。代码块内严格按以下五个标签输出，每个标签另起一行，不要添加 Markdown 标题。
 题目、答案、解析中，每条数学公式都必须用一对半角美元符号 $...$ 包起来，例如 $\dfrac{x^2}{4}+y^2=1$、$OQ\perp OD$、$F_1$。化学式用 $\ce{...}$，例如 $\ce{SO4^{2-}}$。保留公式两边的美元符号和命令中的反斜杠；不要输出裸露的 LaTeX，也不要用其他定界符。
@@ -414,7 +470,9 @@ function importAI() {
       '<div class="card"><h3>① 在豆包里发题</h3><p class="sub">复制提示词，切到豆包 App，在同一条消息里附上题图并粘贴提示词。请遮住个人信息。</p>' +
       btn("copyPrompt", "复制提示词", "sparkles", "primary spaced") +
       (photo
-        ? btn("sharePic", "分享或存储照片", "upload", "secondary spaced")
+        ? btn("sharePic", "分享或存储照片", "upload", "secondary spaced") +
+          btn("album", "换一张照片", "image", "link") +
+          '<p class="sub">照片只保存在本机。拾题不会自动传图给豆包；可以在豆包里从相册附图。</p>'
         : "") +
       '<details class="spaced" id="promptBox"><summary>查看提示词</summary><textarea readonly rows="6" id="promptText">' +
       esc(instruction) +
@@ -473,19 +531,31 @@ async function copyPrompt() {
   }
 }
 async function sharePic() {
+  if (!photo) return;
+  let file;
   try {
-    const bytes = Uint8Array.from(atob(photo.split(",")[1]), (c) =>
-      c.charCodeAt(0),
-    );
-    const files = [new File([bytes], "题目.jpg", { type: "image/jpeg" })];
-    if (navigator.canShare?.({ files }))
-      return await navigator.share({ files });
+    const bytes = Uint8Array.from(atob(photo.split(",")[1]), (c) => c.charCodeAt(0));
+    file = new File([bytes], "题目.jpg", { type: "image/jpeg" });
+    if (navigator.share && navigator.canShare?.({ files: [file] })) {
+      try {
+        await navigator.share({ files: [file] });
+        return;
+      } catch (e) {
+        if (e.name === "AbortError") return;
+      }
+    }
+    const url = URL.createObjectURL(file);
     const a = document.createElement("a");
-    a.href = photo;
+    a.href = url;
     a.download = "题目.jpg";
-    a.click();
-  } catch (e) {
-    if (e.name !== "AbortError") toast("请长按照片存储到相册");
+    document.body.append(a);
+    try { a.click(); } finally {
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+    }
+    toast("若未弹出下载，请长按上方图片存到相册。");
+  } catch {
+    toast("请长按上方图片存到相册。");
   }
 }
 const fields = {
@@ -614,7 +684,8 @@ const actions = {
     begin(a);
   },
   discardPhoto() {
-    photo = "";
+    ++photoRequest;
+    setPhoto("");
     add();
   },
   manual: () => editor({ photo }),
@@ -638,7 +709,7 @@ const actions = {
       ...v,
     };
     await store((s) => s.put(r));
-    photo = "";
+    if (!draft.id) setPhoto("");
     if (draft.id) {
       queue[pos] = r;
       practice();
@@ -704,6 +775,11 @@ openDB.onupgradeneeded = () =>
 openDB.onsuccess = async () => {
   db = openDB.result;
   await store(() => {});
+  try {
+    const saved = prefs.getItem(photoDraftKey);
+    if (saved?.startsWith("data:image/jpeg;base64,") && saved.length <= 1800000)
+      photo = saved;
+  } catch {}
   home();
 };
 openDB.onerror = () =>
