@@ -1,0 +1,712 @@
+const $ = (s) => document.querySelector(s),
+  main = $("main"),
+  nav = $("nav");
+const esc = (s) =>
+  String(s ?? "")
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+const icon = (n) =>
+  '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+  icons[n] +
+  "</svg>";
+const btn = (act, title, i = "", style = "") =>
+  '<button data-act="' +
+  act +
+  '" class="' +
+  style +
+  '">' +
+  (i ? icon(i) : "") +
+  title +
+  "</button>";
+const head = (title, back = "home", extra = "") =>
+  '<header><div class="row">' +
+  btn(back, "", "arrow-left", "circle") +
+  "<h1>" +
+  title +
+  "</h1></div>" +
+  extra +
+  "</header>";
+const sample = {
+  id: "demo",
+  subject: "化学",
+  topic: "空间构型",
+  q: "下列微粒中，空间结构为正四面体形的是（　）\n\nA. $\\ce{NH3}$　　 B. $\\ce{SO2}$\nC. $\\ce{SO4^{2-}}$　 D. $\\ce{H2O}$",
+  answer: "C．硫酸根离子",
+  steps:
+    "① 硫酸根离子中，硫原子周围有四个成键电子域，没有孤电子对。\n② 四个氧原子位于正四面体的四个顶点。\n③ 氨分子呈三角锥形，二氧化硫和水分子均呈 V 形。",
+};
+let rows = [],
+  db,
+  page = "home",
+  photo = "",
+  draft,
+  current,
+  queue = [],
+  pos = 0,
+  source = "home",
+  filter = "",
+  keyword = "",
+  timer,
+  writing = false;
+const now = () => Date.now(),
+  due = () => rows.filter((r) => r.due <= now()).sort((a, b) => a.due - b.due);
+function toast(s) {
+  clearTimeout(timer);
+  $("#toast").textContent = s;
+  timer = setTimeout(() => ($("#toast").textContent = ""), 3500);
+}
+function math(s) {
+  return s
+    .split(/(\$\$[\s\S]+?\$\$|\$[^$\n]+?\$)/g)
+    .map((v, i) => {
+      if (i % 2 === 0 || !window.katex) return esc(v);
+      let d = v.startsWith("$$"),
+        k = d ? 2 : 1;
+      try {
+        return katex.renderToString(v.slice(k, -k), {
+          displayMode: d,
+          trust: false,
+          maxExpand: 500,
+          maxSize: 8,
+        });
+      } catch {
+        return esc(v);
+      }
+    })
+    .join("");
+}
+function store(fn) {
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction("items", "readwrite"),
+      s = tx.objectStore("items");
+    tx.onabort = () => reject(tx.error);
+    try {
+      fn(s);
+      const req = s.getAll();
+      tx.oncomplete = () => {
+        rows = req.result.sort((a, b) => b.created - a.created);
+        resolve();
+      };
+    } catch (e) {
+      tx.abort();
+      reject(e);
+    }
+  });
+}
+const prefs = localStorage;
+function theme() {
+  document.documentElement.className =
+    prefs.shitiTheme ||
+    (matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light");
+}
+theme();
+function show(p, html, bar = true) {
+  page = p;
+  main.innerHTML = html;
+  nav.innerHTML = bar
+    ? ["home", "list", "add", "review", "settings"]
+        .map((a, i) =>
+          btn(
+            a,
+            ["首页", "错题库", "", "复习", "设置"][i],
+            ["house", "library", "camera", "rotate-ccw", "settings"][i],
+            a === "add" ? "capture" : p === a ? "on" : "",
+          ),
+        )
+        .join("")
+    : "";
+  document.querySelectorAll("button").forEach((b) => {
+    if (!b.textContent)
+      b.ariaLabel =
+        { add: "拍照录题", settings: "设置", delete: "删除", edit: "编辑" }[
+          b.dataset.act
+        ] || "返回";
+  });
+  window.scrollTo(0, 0);
+}
+function item(r) {
+  return (
+    '<button class="item" data-act="open-' +
+    rows.indexOf(r) +
+    '"><div class="tile">' +
+    icon(
+      r.subject === "化学"
+        ? "atom"
+        : r.subject === "数学"
+          ? "square-function"
+          : "book-open",
+    ) +
+    '</div><div><div class="cut">' +
+    esc(r.topic || r.q) +
+    "</div><small>" +
+    esc(r.subject) +
+    " · " +
+    (r.due <= now()
+      ? "待复习"
+      : new Date(r.due).toLocaleDateString("zh-CN") + " 复习") +
+    "</small></div>" +
+    icon("chevron-right") +
+    "</button>"
+  );
+}
+function home() {
+  const n = due().length;
+  show(
+    "home",
+    '<header><div class="row"><div class="logo">' +
+      icon("book-open") +
+      "</div><h1>拾题</h1></div><small>" +
+      new Date().toLocaleDateString("zh-CN", {
+        month: "long",
+        day: "numeric",
+        weekday: "short",
+      }) +
+      "</small></header>" +
+      '<section class="hero"><img src="book.svg" alt=""><p>今日待复习</p><strong>' +
+      n +
+      "</strong> 道<br>" +
+      btn(
+        n ? "start" : rows.length ? "all" : "demo",
+        n ? "开始复习  →" : rows.length ? "自由练习  →" : "试做示例题  →",
+      ) +
+      "</section>" +
+      '<section class="stats">' +
+      [
+        rows.length,
+        rows.reduce((s, r) => s + r.times, 0),
+        rows.filter((r) => r.grade === 30).length,
+      ]
+        .map(
+          (v, i) =>
+            "<div><b>" +
+            v +
+            "</b><small>" +
+            ["累计收录", "复习次数", "已掌握"][i] +
+            "</small></div>",
+        )
+        .join("") +
+      "</section>" +
+      '<div class="grid">' +
+      btn("camera", "拍照录题", "camera", "primary") +
+      btn("album", "相册导入", "image", "secondary") +
+      "</div>" +
+      '<div class="between"><h2>最近收录</h2>' +
+      btn("list", "全部 →", "", "link") +
+      "</div>" +
+      (rows.length
+        ? rows.slice(0, 4).map(item).join("")
+        : '<div class="card center"><div class="tile">' +
+          icon("notebook-pen") +
+          "</div><h3>收录第一道错题</h3><p>拍下题目，让豆包整理题干和解析。</p>" +
+          btn("importAI", "导入豆包回复", "sparkles", "secondary") +
+          "</div>"),
+  );
+}
+function filtered() {
+  return rows.filter(
+    (r) =>
+      (!filter || r.subject === filter) &&
+      [r.q, r.topic, r.subject]
+        .join(" ")
+        .toLowerCase()
+        .includes(keyword.toLowerCase()),
+  );
+}
+function list() {
+  const subjects = [...new Set(rows.map((r) => r.subject))];
+  if (!subjects.includes(filter)) filter = "";
+  show(
+    "list",
+    head("错题库", "home", btn("add", "录题", "plus", "link")) +
+      '<input id="search" type="search" placeholder="搜索题干、学科或知识点" value="' +
+      esc(keyword) +
+      '"><div class="grid"><select id="subject"><option value="">所有学科</option>' +
+      subjects
+        .map(
+          (s) =>
+            "<option " +
+            (s === filter ? "selected" : "") +
+            ">" +
+            esc(s) +
+            "</option>",
+        )
+        .join("") +
+      "</select>" +
+      btn("filtered", "练习筛选结果", "", "secondary") +
+      '</div><section id="results"></section>',
+  );
+  function update() {
+    let a = filtered();
+    $("#results").innerHTML =
+      "<small>共 " +
+      a.length +
+      " 道</small>" +
+      (a.map(item).join("") || '<p class="center">没有找到题目</p>');
+  }
+  $("#search").oninput = (e) => {
+    keyword = e.target.value;
+    update();
+  };
+  $("#subject").onchange = (e) => {
+    filter = e.target.value;
+    update();
+  };
+  update();
+}
+function review() {
+  show(
+    "review",
+    head("复习") +
+      '<div class="card center"><h3>今天还有 ' +
+      due().length +
+      " 道题待复习</h3><p>先独立作答，再查看解析并安排下次复习。</p>" +
+      btn(
+        due().length ? "start" : rows.length ? "all" : "demo",
+        due().length ? "开始复习" : rows.length ? "练习全部" : "试做示例题",
+        "rotate-ccw",
+        "primary",
+      ) +
+      "</div>" +
+      (rows.length
+        ? btn("shuffle", "随机练习全部", "sparkles", "secondary")
+        : "") +
+      due().map(item).join(""),
+  );
+}
+function begin(a) {
+  if (!a.length) return toast("当前没有题目");
+  source = page;
+  queue = a;
+  pos = 0;
+  practice();
+}
+function practice() {
+  current = queue[pos];
+  const r = current;
+  if (!r)
+    return show(
+      "done",
+      head("完成练习", source) +
+        '<div class="card center"><div class="tile">' +
+        icon("check") +
+        "</div><h3>本轮完成 " +
+        pos +
+        " 道</h3><p>已根据你的反馈安排复习。</p>" +
+        btn(source, "返回", "", "primary") +
+        "</div>",
+    );
+  show(
+    "practice",
+    head(
+      r === sample ? "示例题" : pos + 1 + " / " + queue.length,
+      source,
+      r === sample ? "" : btn("edit", "编辑", "pencil", "link"),
+    ) +
+      '<article class="card"><span class="tag">' +
+      esc(r.subject) +
+      '</span><div class="question">' +
+      math(r.q) +
+      "</div>" +
+      (r.photo
+        ? '<details><summary>查看原图（可能含答案）</summary><img class="photo" src="' +
+          r.photo +
+          '"></details>'
+        : "") +
+      '</article><textarea rows="3" placeholder="写下你的答案，或在纸上完成（草稿不保存）"></textarea><section id="reveal" class="spaced">' +
+      btn("reveal", "写完了，查看答案", "eye", "primary") +
+      "</section>",
+    false,
+  );
+}
+function reveal() {
+  const r = current,
+    el = $("#reveal");
+  el.innerHTML =
+    '<article class="card answer"><small>参考答案</small><div class="question">' +
+    math(r.answer) +
+    '</div><h3>解题过程</h3><div class="question">' +
+    math(r.steps) +
+    "</div><small>" +
+    esc(r.topic) +
+    " · 请核对解析</small></article>" +
+    (r === sample
+      ? btn(source, "结束示例", "", "primary")
+      : '<h2>下次什么时候复习？</h2><div class="grid">' +
+        [1, 3, 7, 30]
+          .map((v, i) =>
+            btn(
+              "grade-" + v,
+              ["不会", "模糊", "会做", "已掌握"][i] + " · " + v + " 天",
+              "",
+              "secondary",
+            ),
+          )
+          .join("") +
+        "</div>");
+  el.scrollIntoView({ block: "nearest" });
+}
+function add() {
+  show(
+    "add",
+    head("拍照录题") +
+      '<div class="card center"><div class="tile">' +
+      icon("scan-line") +
+      "</div><h3>一次只拍一道题</h3><p>保留完整选项和配图，遮住姓名与学号。</p>" +
+      btn("camera", "打开相机", "camera", "primary") +
+      "<br><br>" +
+      btn("album", "从相册选择", "image", "secondary") +
+      "</div>" +
+      btn("importAI", "导入豆包回复", "sparkles", "secondary") +
+      btn("manual", "手动录题", "pencil", "link"),
+  );
+}
+function choose(cam) {
+  const f = document.createElement("input");
+  f.type = "file";
+  f.accept = "image/*";
+  if (cam) f.capture = "environment";
+  f.onchange = async () => {
+    if (!f.files.length) return;
+    const url = URL.createObjectURL(f.files[0]);
+    try {
+      const im = new Image();
+      im.src = url;
+      await im.decode();
+      const c = document.createElement("canvas"),
+        k = Math.min(1, 2000 / Math.max(im.width, im.height));
+      c.width = im.width * k;
+      c.height = im.height * k;
+      const ctx = c.getContext("2d");
+      ctx.fillStyle = "white";
+      ctx.fillRect(0, 0, c.width, c.height);
+      ctx.drawImage(im, 0, 0, c.width, c.height);
+      photo = c.toDataURL("image/jpeg", 0.86);
+      if (!photo.startsWith("data:image/jpeg") || photo.length > 4500000)
+        throw Error();
+      preview();
+    } catch {
+      toast("照片无法处理，请裁剪或改用截图");
+    } finally {
+      URL.revokeObjectURL(url);
+    }
+  };
+  f.click();
+}
+const instruction = String.raw`请识别我发的照片中一道完整的题，去掉手写答案和批改，保留选项、图表条件与单位。若有不清楚之处请指出，不要猜测。请独立验算并分步讲解。严格按以下五个标签输出，每个标签另起一行，不用 Markdown 标题，不要额外说明。数学公式用 $...$，化学式用 $\ce{...}$。
+【学科】只写学科名
+【知识点】简短的知识点
+【题目】完整题干和选项，不要答案或提示
+【答案】最终答案
+【解析】分步骤讲解`;
+function preview() {
+  importAI();
+}
+function importAI() {
+  show(
+    "importAI",
+    head("豆包录题", photo ? "discardPhoto" : "home") +
+      (photo
+        ? '<img class="photo" style="max-height:23vh" src="' + photo + '">'
+        : "") +
+      '<div class="card"><h3>① 在豆包里发题</h3><p class="sub">复制提示词，切到豆包 App，在同一条消息里附上题图并粘贴提示词。请遮住个人信息。</p>' +
+      btn("copyPrompt", "复制提示词", "sparkles", "primary spaced") +
+      (photo
+        ? btn("sharePic", "分享或存储照片", "upload", "secondary spaced")
+        : "") +
+      '<details class="spaced" id="promptBox"><summary>查看提示词</summary><textarea readonly rows="6" id="promptText">' +
+      esc(instruction) +
+      "</textarea></details></div>" +
+      '<div class="card"><h3>② 粘贴豆包的完整回复</h3><textarea class="spaced" rows="5" id="reply" placeholder="长按此处粘贴，自动拆分题目、答案和解析"></textarea><p id="notice" role="status" class="warn"></p>' +
+      btn("parse", "整理并核对", "check", "primary spaced") +
+      "</div>" +
+      btn("manual", "手动录入", "pencil", "link"),
+    false,
+  );
+}
+function parse() {
+  const text = $("#reply")
+    .value.trim()
+    .replace(/\r/g, "")
+    .replace(/^\s*(?:#{1,6}\s*)?\*\*([^*\n]+?)\*\*/gm, "$1");
+  const matches = [
+    ...text.matchAll(
+      /^[ \t]*(?:【(学科|科目|知识点|题目|题干|答案|参考答案|解析|解题过程)】[：:]?|(学科|科目|知识点|题目|题干|答案|参考答案|解析|解题过程)[：:])/gm,
+    ),
+  ];
+  let r = { photo };
+  const labels = {
+    学科: "subject",
+    科目: "subject",
+    知识点: "topic",
+    题目: "q",
+    题干: "q",
+    答案: "answer",
+    参考答案: "answer",
+    解析: "steps",
+    解题过程: "steps",
+  };
+  for (let [i, m] of matches.entries()) {
+    let k = labels[m[1] || m[2]];
+    if (k in r)
+      return ($("#notice").textContent = "标签重复，请一次只粘贴一道题。");
+    r[k] = text
+      .slice(m.index + m[0].length, matches[i + 1]?.index ?? text.length)
+      .trim();
+  }
+  if (!valid(r))
+    return ($("#notice").textContent =
+      "请核对每一项是否另起一行并填写内容：【学科】【知识点】【题目】【答案】【解析】。");
+  editor(r);
+}
+async function copyPrompt() {
+  try {
+    await navigator.clipboard.writeText(instruction);
+    toast("已复制，请到豆包粘贴并附上照片");
+  } catch {
+    $("#promptBox").open = true;
+    $("#promptText").select();
+    toast("请长按选中的提示词复制");
+  }
+}
+async function sharePic() {
+  try {
+    const bytes = Uint8Array.from(atob(photo.split(",")[1]), (c) =>
+      c.charCodeAt(0),
+    );
+    const files = [new File([bytes], "题目.jpg", { type: "image/jpeg" })];
+    if (navigator.canShare?.({ files }))
+      return await navigator.share({ files });
+    const a = document.createElement("a");
+    a.href = photo;
+    a.download = "题目.jpg";
+    a.click();
+  } catch (e) {
+    if (e.name !== "AbortError") toast("请长按照片存储到相册");
+  }
+}
+const fields = {
+  subject: "学科",
+  topic: "知识点",
+  q: "题干和选项",
+  answer: "参考答案",
+  steps: "解题过程",
+};
+function valid(r) {
+  return (
+    r &&
+    Object.keys(fields).every(
+      (k) => typeof r[k] === "string" && r[k].trim() && r[k].length <= 30000,
+    )
+  );
+}
+function editor(r) {
+  draft = r;
+  show(
+    "editor",
+    head(
+      r.id ? "编辑错题" : "核对并收录",
+      "discard",
+      r.id ? btn("delete", "删除", "trash-2", "danger") : "",
+    ) +
+      "<small>核对公式、上下标和解题过程。公式用 $...$ 包裹。</small>" +
+      (r.photo ? '<img class="photo" src="' + r.photo + '">' : "") +
+      Object.entries(fields)
+        .map(
+          ([k, t], i) =>
+            "<label>" +
+            t +
+            (i < 2
+              ? '<input maxlength="80" id="' +
+                k +
+                '" value="' +
+                esc(r[k]) +
+                '">'
+              : '<textarea maxlength="30000" id="' +
+                k +
+                '" rows="' +
+                [0, 0, 5, 2, 6][i] +
+                '">' +
+                esc(r[k]) +
+                "</textarea>") +
+            "</label>",
+        )
+        .join("") +
+      btn("save", "保存错题", "check", "primary spaced"),
+    false,
+  );
+}
+function settings() {
+  show(
+    "settings",
+    head("设置", photo ? "preview" : "home") +
+      '<div class="card"><h3>本机数据 · ' +
+      rows.length +
+      ' 道</h3><p class="sub">清理网站数据或换设备前请导出。备份含照片，请妥善保管。导入时保留本机已有的同编号题。</p><div class="grid">' +
+      btn("export", "导出", "download", "secondary") +
+      btn("import", "导入", "upload", "secondary") +
+      "</div></div>" +
+      btn("theme", "切换深浅色", "moon", "link"),
+    !photo,
+  );
+}
+function restore() {
+  const f = document.createElement("input");
+  f.type = "file";
+  f.accept = ".json,application/json";
+  f.onchange = async () => {
+    try {
+      const { version, items } = JSON.parse(await f.files[0].text());
+      if (
+        version !== 1 ||
+        !Array.isArray(items) ||
+        !items.every(
+          (r) =>
+            valid(r) &&
+            typeof r.id === "string" &&
+            r.id !== "demo" &&
+            [r.due, r.created, r.times, r.grade].every(Number.isSafeInteger) &&
+            typeof r.photo === "string" &&
+            (!r.photo ||
+              /^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(r.photo)),
+        )
+      )
+        throw Error();
+      const a = items.filter((r) => !rows.some((x) => x.id === r.id));
+      if (!confirm("合并 " + a.length + " 道题？")) return;
+      await store((s) => a.forEach((r) => s.add(r)));
+      settings();
+      toast("导入成功");
+    } catch {
+      toast("无法导入，请检查备份格式和剩余空间");
+    }
+  };
+  f.click();
+}
+const actions = {
+  home,
+  list,
+  add,
+  review,
+  settings,
+  preview,
+  reveal,
+  importAI,
+  parse,
+  copyPrompt,
+  sharePic,
+  album: () => choose(false),
+  camera: () => choose(true),
+
+  demo: () => begin([sample]),
+  start: () => begin(due()),
+  all: () => begin(rows.slice()),
+  filtered: () => begin(filtered()),
+  shuffle: () => {
+    let a = rows.slice();
+    for (let i = a.length - 1; i > 0; i--) {
+      let j = Math.floor(Math.random() * (i + 1));
+      [a[i], a[j]] = [a[j], a[i]];
+    }
+    begin(a);
+  },
+  discardPhoto() {
+    photo = "";
+    add();
+  },
+  manual: () => editor({ photo }),
+  edit: () => editor(current),
+  discard() {
+    if (confirm("放弃这次编辑？"))
+      draft.id ? practice() : photo ? preview() : add();
+  },
+  async save() {
+    let v = Object.fromEntries(
+      Object.keys(fields).map((k) => [k, $("#" + k).value.trim()]),
+    );
+    if (!valid(v)) return toast("请填写所有字段");
+    let r = {
+      id: crypto.randomUUID(),
+      created: now(),
+      due: now(),
+      times: 0,
+      grade: 0,
+      ...draft,
+      ...v,
+    };
+    await store((s) => s.put(r));
+    photo = "";
+    if (draft.id) {
+      queue[pos] = r;
+      practice();
+    } else home();
+    toast("已保存到本机");
+  },
+  async delete() {
+    if (confirm("从本机删除这道错题及原图？")) {
+      await store((s) => s.delete(draft.id));
+      list();
+    }
+  },
+  theme() {
+    prefs.shitiTheme =
+      document.documentElement.className === "dark" ? "light" : "dark";
+    theme();
+  },
+  export() {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(
+      new Blob([JSON.stringify({ version: 1, items: rows })], {
+        type: "application/json",
+      }),
+    );
+    a.download = "拾题-" + now() + ".json";
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  },
+  import: restore,
+};
+document.onclick = async (e) => {
+  let a = e.target.closest("button")?.dataset.act;
+  if (!a) return;
+
+  if (writing) return;
+  writing = true;
+  try {
+    if (a.startsWith("open-")) begin([rows[+a.slice(5)]]);
+    else if (a.startsWith("grade-")) {
+      let grade = +a.slice(6),
+        d = new Date();
+      d.setDate(d.getDate() + grade);
+      d.setHours(0, 0, 0, 0);
+      await store((s) =>
+        s.put({ ...current, grade, due: +d, times: current.times + 1 }),
+      );
+      pos++;
+      practice();
+    } else await actions[a]();
+  } catch (e) {
+    toast("操作失败，请检查浏览器存储空间或权限");
+    console.error(e);
+  } finally {
+    writing = false;
+  }
+};
+const openDB = indexedDB.open(
+  "shiti:" + location.pathname.replace(/index\.html$/, ""),
+  1,
+);
+openDB.onupgradeneeded = () =>
+  openDB.result.createObjectStore("items", { keyPath: "id" });
+openDB.onsuccess = async () => {
+  db = openDB.result;
+  await store(() => {});
+  home();
+};
+openDB.onerror = () =>
+  (main.textContent = "请允许浏览器使用本地数据库后重试。");
+if ("serviceWorker" in navigator)
+  navigator.serviceWorker
+    .register("./sw.js")
+    .catch(() => toast("离线缓存不可用"));
