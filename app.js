@@ -103,6 +103,7 @@ function theme() {
 }
 theme();
 function show(p, html, bar = true) {
+  if (p !== "liveCamera") stopCamera();
   page = p;
   main.innerHTML = html;
   nav.innerHTML = bar
@@ -357,6 +358,7 @@ function add() {
       btn("camera", "打开相机", "camera", "primary") +
       "<br><br>" +
       btn("album", "从相册选择", "image", "secondary") +
+      btn("pastePhoto", "粘贴照片", "image", "link") +
       "</div>" +
       (photo ? btn("preview", "继续上次的照片", "image", "secondary") : "") +
       btn("importAI", "导入豆包回复", "sparkles", "secondary") +
@@ -397,22 +399,45 @@ async function compressPhoto(file) {
     } catch {
       im = await imageFromURL(await readPhotoData(file));
     }
+    return encodePhoto(im, im.naturalWidth, im.naturalHeight);
+  } finally {
+    if (url) URL.revokeObjectURL(url);
+  }
+}
+function encodePhoto(source, width, height) {
+    if (!width || !height) throw Error();
     const c = document.createElement("canvas");
     const ctx = c.getContext("2d", { alpha: false });
     if (!ctx) throw Error();
     for (const [edge, quality] of [[2000, 0.86], [1600, 0.78], [1200, 0.72]]) {
-      const scale = Math.min(1, edge / Math.max(im.naturalWidth, im.naturalHeight));
-      c.width = Math.max(1, Math.round(im.naturalWidth * scale));
-      c.height = Math.max(1, Math.round(im.naturalHeight * scale));
+      const scale = Math.min(1, edge / Math.max(width, height));
+      c.width = Math.max(1, Math.round(width * scale));
+      c.height = Math.max(1, Math.round(height * scale));
       ctx.fillStyle = "#fff";
       ctx.fillRect(0, 0, c.width, c.height);
-      ctx.drawImage(im, 0, 0, c.width, c.height);
+      ctx.drawImage(source, 0, 0, c.width, c.height);
       const jpeg = c.toDataURL("image/jpeg", quality);
       if (jpeg.startsWith("data:image/jpeg;base64,") && jpeg.length <= 1800000) return jpeg;
     }
     throw Error();
-  } finally {
-    if (url) URL.revokeObjectURL(url);
+}
+const pickerKey = photoDraftKey + ":pending";
+function rememberPicker(active) {
+  try {
+    if (active) prefs.setItem(pickerKey, String(Date.now()));
+    else prefs.removeItem(pickerKey);
+  } catch {}
+}
+async function importPhotoFile(file, from, request) {
+  toast("正在处理照片…");
+  try {
+    const result = await compressPhoto(file);
+    if (request !== photoRequest || page !== from) return;
+    setPhoto(result);
+    preview();
+  } catch {
+    if (request === photoRequest && page === from)
+      toast("无法读取这张图。可试相册截图，或点「粘贴照片」。");
   }
 }
 const photoPickers = new Map();
@@ -432,24 +457,114 @@ function choose(cam) {
   const input = photoPickers.get(cam);
   const request = ++photoRequest;
   input.value = "";
+  input.oncancel = () => {
+    if (request === photoRequest) rememberPicker(false);
+  };
   input.onchange = async () => {
     const file = input.files?.[0];
-    input.value = "";
-    if (!file) return;
-    const from = page;
-    toast("正在处理照片…");
     try {
-      const result = await compressPhoto(file);
-      if (request !== photoRequest || page !== from) return;
-      setPhoto(result);
-      preview();
-    } catch {
-      if (request === photoRequest && page === from)
-        toast("无法读取这张图。请试试 JPG、PNG 或相册截图。");
+      if (file && request === photoRequest) await importPhotoFile(file, page, request);
+    } finally {
+      if (request === photoRequest) {
+        input.value = "";
+        rememberPicker(false);
+      }
     }
   };
-  input.click();
+  rememberPicker(true);
+  try { input.click(); } catch {
+    rememberPicker(false);
+    toast("系统选图未打开，请试「粘贴照片」。");
+  }
 }
+function pastePhoto() {
+  show("pastePhoto", head("粘贴照片", "add") +
+    '<div class="card"><p>在「照片」中打开图片，点分享 → 拷贝照片。回来长按下面的框，选择「粘贴」。</p>' +
+    '<div id="pasteImage" contenteditable="true" role="textbox" aria-label="粘贴照片" style="min-height:64px;border:1px solid currentColor;border-radius:12px;padding:12px"></div>' +
+    '<p id="pasteHint" role="status" class="sub">图片只在本机处理。</p></div>', false);
+  const box = $("#pasteImage");
+  box.addEventListener("beforeinput", (e) => {
+    if (e.inputType !== "insertFromPaste") e.preventDefault();
+  });
+  box.addEventListener("paste", (e) => {
+    e.preventDefault();
+    const clip = e.clipboardData;
+    const files = Array.from(clip?.files || []);
+    const items = Array.from(clip?.items || []);
+    const file = files.find((f) => f.type.startsWith("image/")) ||
+      items.find((i) => i.kind === "file" && i.type.startsWith("image/"))?.getAsFile();
+    if (!file) {
+      $("#pasteHint").textContent = "剪贴板里没有图片。请在「照片」里点「拷贝照片」，不要复制链接。";
+      return;
+    }
+    $("#pasteHint").textContent = "正在处理照片…";
+    void importPhotoFile(file, "pastePhoto", ++photoRequest);
+  });
+}
+let cameraStream = null, cameraRequest = 0;
+function stopCamera() {
+  ++cameraRequest;
+  if (cameraStream) {
+    cameraStream.getTracks().forEach((t) => t.stop());
+    cameraStream = null;
+  }
+}
+async function liveCamera() {
+  show("liveCamera", head("在拾题里拍照", "add") +
+    '<div class="card"><video id="liveVideo" autoplay playsinline muted style="width:100%;max-height:55vh;background:#111;border-radius:12px"></video>' +
+    '<p id="cameraHint" role="status">正在打开相机…</p>' +
+    btn("snapPhoto", "拍下并预览", "camera", "primary") +
+    btn("pastePhoto", "改用粘贴照片", "image", "link") + "</div>", false);
+  const token = ++cameraRequest;
+  const video = $("#liveVideo");
+  const hint = $("#cameraHint");
+  const snap = main.querySelector('[data-act="snapPhoto"]');
+  snap.disabled = true;
+  video.muted = true;
+  video.playsInline = true;
+  video.addEventListener("playing", () => {
+    if (token !== cameraRequest || !video.videoWidth) return;
+    snap.disabled = false;
+    hint.textContent = "对准题目后，点「拍下并预览」。";
+  }, { once: true });
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: false, video: { facingMode: { ideal: "environment" }, width: { ideal: 1920 } },
+    });
+    if (token !== cameraRequest || page !== "liveCamera" || document.hidden) {
+      stream.getTracks().forEach((t) => t.stop());
+      return;
+    }
+    cameraStream = stream;
+    video.srcObject = stream;
+    await video.play();
+  } catch {
+    if (token !== cameraRequest || page !== "liveCamera") return;
+    stopCamera();
+    hint.textContent = "相机没打开。可允许相机权限后重试，或改用「粘贴照片」。";
+  }
+}
+function snapPhoto() {
+  const video = $("#liveVideo");
+  if (!cameraStream || !video?.videoWidth || video.readyState < 2)
+    return toast("相机还没准备好。");
+  try {
+    setPhoto(encodePhoto(video, video.videoWidth, video.videoHeight));
+    preview();
+  } catch {
+    toast("这张照片没处理成功，请重试。");
+  }
+}
+function pauseCamera() {
+  if (page !== "liveCamera") return;
+  stopCamera();
+  const snap = main.querySelector('[data-act="snapPhoto"]');
+  if (snap) snap.disabled = true;
+  const hint = $("#cameraHint");
+  if (hint) hint.textContent = "相机已关闭。返回后可重新打开相机。";
+}
+document.addEventListener("visibilitychange", () => { if (document.hidden) pauseCamera(); });
+window.addEventListener("pagehide", pauseCamera);
 const instruction = String.raw`请识别我发的照片中一道完整的题，去掉手写答案和批改，保留选项、图表条件与单位。若有不清楚之处请指出，不要猜测。请独立验算并分步讲解。请把完整回复放在一个纯文本代码块内（代码块语言标为 text），代码块外不要写任何内容。代码块内严格按以下五个标签输出，每个标签另起一行，不要添加 Markdown 标题。
 题目、答案、解析中，每条数学公式都必须用一对半角美元符号 $...$ 包起来，例如 $\dfrac{x^2}{4}+y^2=1$、$OQ\perp OD$、$F_1$。化学式用 $\ce{...}$，例如 $\ce{SO4^{2-}}$。保留公式两边的美元符号和命令中的反斜杠；不要输出裸露的 LaTeX，也不要用其他定界符。
 【学科】只写学科名
@@ -669,7 +784,9 @@ const actions = {
   copyPrompt,
   sharePic,
   album: () => choose(false),
-  camera: () => choose(true),
+  camera: () => { void liveCamera(); },
+  pastePhoto,
+  snapPhoto,
 
   demo: () => begin([sample]),
   start: () => begin(due()),
@@ -779,6 +896,13 @@ openDB.onsuccess = async () => {
     const saved = prefs.getItem(photoDraftKey);
     if (saved?.startsWith("data:image/jpeg;base64,") && saved.length <= 1800000)
       photo = saved;
+    const pending = Number(prefs.getItem(pickerKey));
+    rememberPicker(false);
+    if (pending && Date.now() - pending < 300000) {
+      add();
+      toast("上次选图时页面重新加载了。请试「粘贴照片」。");
+      return;
+    }
   } catch {}
   home();
 };
