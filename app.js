@@ -281,9 +281,29 @@ function begin(a) {
   source = page;
   queue = a;
   pos = 0;
-  practice();
+  practice(true);
 }
-function practice() {
+function turnCard(card, answer = false) {
+  if (!card?.animate || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+  const keyframes = answer
+    ? [
+        { opacity: 0.3, transform: "perspective(1000px) translateY(8px) rotateX(-5deg)", transformOrigin: "50% 0%" },
+        { opacity: 1, transform: "perspective(1000px) translateY(0) rotateX(0deg)", transformOrigin: "50% 0%" },
+      ]
+    : [
+        { opacity: 0.65, transform: "perspective(1000px) translateX(12px) rotateY(-9deg)", transformOrigin: "0% 50%" },
+        { opacity: 1, transform: "perspective(1000px) translateX(0) rotateY(0deg)", transformOrigin: "0% 50%" },
+      ];
+  try {
+    card.animate(keyframes, {
+      duration: answer ? 180 : 220,
+      easing: "cubic-bezier(0.2, 0.75, 0.25, 1)",
+    });
+  } catch {
+    // Animation is optional; the card is already visible and interactive.
+  }
+}
+function practice(turn = false) {
   current = queue[pos];
   const r = current;
   if (!r)
@@ -305,7 +325,7 @@ function practice() {
       source,
       r === sample ? "" : btn("edit", "编辑", "pencil", "link"),
     ) +
-      '<article class="card"><span class="tag">' +
+      '<article class="card" id="practice-card"><span class="tag">' +
       esc(r.subject) +
       '</span><div class="question">' +
       math(r.q) +
@@ -320,6 +340,7 @@ function practice() {
       "</section>",
     false,
   );
+  if (turn) turnCard($("#practice-card"));
 }
 function reveal() {
   const r = current,
@@ -347,6 +368,7 @@ function reveal() {
           .join("") +
         "</div>");
   el.scrollIntoView({ block: "nearest" });
+  turnCard(el.querySelector(".answer"), true);
 }
 function add() {
   show(
@@ -874,7 +896,7 @@ document.onclick = async (e) => {
         s.put({ ...current, grade, due: +d, times: current.times + 1 }),
       );
       pos++;
-      practice();
+      practice(true);
     } else await actions[a]();
   } catch (e) {
     toast("操作失败，请检查浏览器存储空间或权限");

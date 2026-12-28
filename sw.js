@@ -12,7 +12,7 @@ const assets = [
   "icon.png",
 ];
 const prefix = "shiti:" + self.registration.scope,
-  version = prefix + "free-v5-capture";
+  version = prefix + "free-v6-turn";
 self.oninstall = (e) =>
   e.waitUntil(
     caches
